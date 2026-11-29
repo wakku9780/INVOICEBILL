@@ -5,6 +5,7 @@ using SareeBilling.Application.Common;
 using SareeBilling.Application.CompanyProfiles;
 using SareeBilling.Application.Customers;
 using SareeBilling.Application.Invoices;
+using SareeBilling.Application.Items;
 using SareeBilling.Desktop.Mvvm;
 using SareeBilling.Desktop.Navigation;
 using SareeBilling.Desktop.Services;
@@ -13,6 +14,16 @@ using SareeBilling.Domain.Enums;
 using SareeBilling.Domain.Gst;
 
 namespace SareeBilling.Desktop.ViewModels;
+
+/// <summary>One Item Master suggestion under Description: name, then HSN · GST · last rate.</summary>
+public sealed record ItemSuggestionView(ItemSummary Item)
+{
+    public string Name => Item.Name;
+
+    public string Details =>
+        $"HSN {Item.HsnCode} · GST {IndianFormat.Percent(Item.GstRate)}% · " +
+        (Item.LastRate is { } rate ? $"Last rate ₹ {IndianFormat.Amount(rate)} / {Item.Unit}" : "No rate yet");
+}
 
 /// <summary>
 /// The invoice entry screen. Totals shown here are a live preview using the same
@@ -24,6 +35,7 @@ public sealed class CreateInvoiceViewModel : PageViewModel
     private const string DefaultGstRate = "5";
 
     private readonly IInvoiceService _invoices;
+    private readonly IItemMasterService _items;
     private readonly ICustomerService _customers;
     private readonly ICompanyProfileService _companyProfiles;
     private readonly IDialogService _dialogs;
@@ -38,6 +50,15 @@ public sealed class CreateInvoiceViewModel : PageViewModel
     private bool _isCompanyMissing;
     private CustomerDto? _selectedCustomer;
     private DateTime? _invoiceDate;
+    private bool _isSuggestionsOpen;
+    private ItemSuggestionView? _selectedSuggestion;
+    private string? _newItemHint;
+    private bool _suppressSuggestions;
+    private int _suggestVersion;
+
+    // Names the user chose to keep as new items, so the "similar item" question is asked only once.
+    private readonly HashSet<string> _keptAsNew = [];
+
     private string _invoiceNumberText = string.Empty;
     private int _suggestedNumber;
     private string? _numberError;
@@ -71,8 +92,10 @@ public sealed class CreateInvoiceViewModel : PageViewModel
         IDialogService dialogs,
         IInvoiceActions actions,
         INavigationService navigation,
+        IItemMasterService items,
         TimeProvider timeProvider)
     {
+        _items = items;
         _invoices = invoices;
         _customers = customers;
         _companyProfiles = companyProfiles;
@@ -80,7 +103,7 @@ public sealed class CreateInvoiceViewModel : PageViewModel
         _actions = actions;
         _timeProvider = timeProvider;
 
-        AddLineCommand = new RelayCommand(AddOrUpdateLine);
+        AddLineCommand = new AsyncRelayCommand(AddOrUpdateLineAsync);
         EditLineCommand = new RelayCommand<InvoiceLineViewModel>(EditLine);
         RemoveLineCommand = new RelayCommand<InvoiceLineViewModel>(RemoveLine);
         CancelLineEditCommand = new RelayCommand(CancelLineEdit, () => IsEditingLine);
@@ -231,7 +254,128 @@ public sealed class CreateInvoiceViewModel : PageViewModel
     public string TermsOfDelivery { get => _termsOfDelivery; set => SetProperty(ref _termsOfDelivery, value); }
 
     // ---------- Item entry row ----------
-    public string EntryDescription { get => _entryDescription; set => SetProperty(ref _entryDescription, value); }
+    public string EntryDescription
+    {
+        get => _entryDescription;
+        set
+        {
+            if (SetProperty(ref _entryDescription, value) && !_suppressSuggestions)
+            {
+                SuggestInBackground();
+            }
+        }
+    }
+
+    // ---------- Item Master suggestions ----------
+    public ObservableCollection<ItemSuggestionView> Suggestions { get; } = [];
+
+    public bool IsSuggestionsOpen { get => _isSuggestionsOpen; set => SetProperty(ref _isSuggestionsOpen, value); }
+
+    public ItemSuggestionView? SelectedSuggestion { get => _selectedSuggestion; set => SetProperty(ref _selectedSuggestion, value); }
+
+    /// <summary>Shown under Description when the typed name is not in the Item Master yet.</summary>
+    public string? NewItemHint { get => _newItemHint; private set => SetProperty(ref _newItemHint, value); }
+
+    /// <summary>Raised after a suggestion is picked so the view can put the cursor in Quantity.</summary>
+    public event EventHandler? ItemChosen;
+
+    /// <summary>↓ / ↑ in Description: moves the highlight through the suggestions.</summary>
+    public void MoveSuggestion(int step)
+    {
+        if (!IsSuggestionsOpen || Suggestions.Count == 0)
+        {
+            return;
+        }
+
+        var index = SelectedSuggestion is null ? (step > 0 ? -1 : Suggestions.Count) : Suggestions.IndexOf(SelectedSuggestion);
+        SelectedSuggestion = Suggestions[Math.Clamp(index + step, 0, Suggestions.Count - 1)];
+    }
+
+    /// <summary>Enter on a highlighted suggestion, or a click: fills the item's details. Quantity and rate stay editable.</summary>
+    public void AcceptSuggestion(ItemSuggestionView? suggestion = null)
+    {
+        var chosen = suggestion ?? SelectedSuggestion;
+        if (chosen is null)
+        {
+            return;
+        }
+
+        var item = chosen.Item;
+        SetDescriptionQuietly(item.Name);
+        EntryHsnCode = item.HsnCode;
+        EntryGstRate = IndianFormat.Percent(item.GstRate);
+        EntryUnit = item.Unit;
+        if (item.LastRate is { } rate)
+        {
+            EntryRate = rate.ToString(CultureInfo.CurrentCulture);
+        }
+
+        CloseSuggestions();
+        NewItemHint = null;
+        ItemChosen?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void CloseSuggestions()
+    {
+        _suggestVersion++;
+        IsSuggestionsOpen = false;
+        SelectedSuggestion = null;
+        Suggestions.Clear();
+    }
+
+    private void SetDescriptionQuietly(string text)
+    {
+        _suppressSuggestions = true;
+        try
+        {
+            EntryDescription = text;
+        }
+        finally
+        {
+            _suppressSuggestions = false;
+        }
+    }
+
+    /// <summary>Searches the Item Master shortly after typing stops; only the newest search is shown.</summary>
+    private async void SuggestInBackground()
+    {
+        var version = ++_suggestVersion;
+        try
+        {
+            await Task.Delay(200);
+            if (version != _suggestVersion)
+            {
+                return;
+            }
+
+            var text = EntryDescription;
+            var found = await _items.SuggestAsync(text);
+            var exact = ItemName.Key(text).Length >= ItemMasterService.MinSearchLength ? await _items.FindExactAsync(text) : null;
+            if (version != _suggestVersion)
+            {
+                return;
+            }
+
+            Suggestions.Clear();
+            foreach (var item in found)
+            {
+                Suggestions.Add(new ItemSuggestionView(item));
+            }
+
+            SelectedSuggestion = null;
+            IsSuggestionsOpen = Suggestions.Count > 0;
+            // Only once it is clearly a new name: 3+ letters, not saved, and no saved item starts with it.
+            var key = ItemName.Key(text);
+            NewItemHint = key.Length >= 3 && exact is null && !found.Any(i => i.NameKey.StartsWith(key, StringComparison.Ordinal))
+                ? "New item – it will be added to the Item Master when this invoice is saved."
+                : null;
+        }
+        catch (Exception)
+        {
+            // Suggestions are only a help; typing and adding items keep working without them.
+            CloseSuggestions();
+        }
+    }
     public string EntryHsnCode { get => _entryHsnCode; set => SetProperty(ref _entryHsnCode, value); }
     public string EntryQuantity { get => _entryQuantity; set => SetProperty(ref _entryQuantity, value); }
     public string EntryUnit { get => _entryUnit; set => SetProperty(ref _entryUnit, value); }
@@ -447,6 +591,45 @@ public sealed class CreateInvoiceViewModel : PageViewModel
     private DateTime Today() => _timeProvider.GetLocalNow().Date;
 
     // ---------- Items ----------
+
+    /// <summary>
+    /// Before adding: a name that is not in the Item Master but looks like one that is ("Silk Sarees"
+    /// for "Silk Saree") is offered as the existing item, so the Item Master does not fill with near-duplicates.
+    /// </summary>
+    private async Task AddOrUpdateLineAsync()
+    {
+        CloseSuggestions();
+        var key = ItemName.Key(EntryDescription);
+        if (key.Length >= ItemMasterService.MinSearchLength && !_keptAsNew.Contains(key))
+        {
+            try
+            {
+                if (await _items.FindSimilarAsync(EntryDescription) is { } similar)
+                {
+                    var useExisting = _dialogs.Confirm(
+                        $"An item named \"{similar.Name}\" (HSN {similar.HsnCode}, GST {IndianFormat.Percent(similar.GstRate)}%) " +
+                        $"already exists.\n\nUse it instead of \"{ItemName.Tidy(EntryDescription)}\"?\n\n" +
+                        "Yes = use the existing item name.   No = keep the name you typed as a new item.",
+                        "Similar item found");
+                    if (useExisting)
+                    {
+                        SetDescriptionQuietly(similar.Name);
+                    }
+                    else
+                    {
+                        _keptAsNew.Add(key);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // The check is only a help; never block adding the item.
+            }
+        }
+
+        AddOrUpdateLine();
+    }
+
     private void AddOrUpdateLine()
     {
         EntryError = null;
@@ -501,7 +684,7 @@ public sealed class CreateInvoiceViewModel : PageViewModel
     private void EditLine(InvoiceLineViewModel line)
     {
         SetEditingLine(line);
-        EntryDescription = line.Input.Description;
+        SetDescriptionQuietly(line.Input.Description);
         EntryHsnCode = line.Input.HsnCode;
         EntryQuantity = line.Input.Quantity.ToString(CultureInfo.CurrentCulture);
         EntryUnit = line.Input.Unit;
@@ -542,7 +725,9 @@ public sealed class CreateInvoiceViewModel : PageViewModel
     /// <param name="keepDefaults">Keep HSN, unit and GST % so the next similar saree is quicker to enter.</param>
     private void ClearEntry(bool keepDefaults)
     {
-        EntryDescription = string.Empty;
+        SetDescriptionQuietly(string.Empty);
+        CloseSuggestions();
+        NewItemHint = null;
         EntryQuantity = string.Empty;
         EntryRate = string.Empty;
         EntryError = null;

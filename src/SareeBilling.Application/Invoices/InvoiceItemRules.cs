@@ -19,6 +19,9 @@ public static partial class InvoiceItemRules
     [GeneratedRegex("^([0-9]{4}|[0-9]{6}|[0-9]{8})$")]
     private static partial Regex HsnPattern();
 
+    /// <summary>True for 4, 6 or 8 digits (also used by the Item Master).</summary>
+    public static bool IsValidHsn(string? hsn) => HsnPattern().IsMatch(hsn?.Trim() ?? string.Empty);
+
     public static List<string> Validate(InvoiceItemInput item)
     {
         ArgumentNullException.ThrowIfNull(item);

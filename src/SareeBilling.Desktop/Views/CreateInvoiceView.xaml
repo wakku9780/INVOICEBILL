@@ -177,7 +177,37 @@
                             <StackPanel Grid.Column="0" Margin="0,0,8,0">
                                 <TextBlock Style="{StaticResource FieldLabel}" Text="Description of goods" />
                                 <TextBox x:Name="DescriptionBox" Text="{Binding EntryDescription, UpdateSourceTrigger=PropertyChanged}"
-                                         Tag="e.g. Pure Lachcha Bdr Booti Tisu Golden Zari" MaxLength="300" />
+                                         Tag="Type to search saved items, or a new name" MaxLength="300"
+                                         AutomationProperties.Name="Description of goods"
+                                         PreviewKeyDown="OnDescriptionPreviewKeyDown" />
+                                <!-- Item Master suggestions: ↓/↑ to move, Enter or click to pick, Esc to close. -->
+                                <Popup IsOpen="{Binding IsSuggestionsOpen, Mode=TwoWay}" PlacementTarget="{Binding ElementName=DescriptionBox}"
+                                       Placement="Bottom" StaysOpen="False" AllowsTransparency="True"
+                                       MinWidth="{Binding ActualWidth, ElementName=DescriptionBox}">
+                                    <Border Background="{StaticResource SurfaceBrush}" BorderBrush="{StaticResource BorderBrush}"
+                                            BorderThickness="1" CornerRadius="4" Margin="0,2,0,0" MaxWidth="640">
+                                        <ListBox ItemsSource="{Binding Suggestions}" SelectedItem="{Binding SelectedSuggestion}"
+                                                 Focusable="False" BorderThickness="0" MaxHeight="360"
+                                                 AutomationProperties.Name="Item suggestions"
+                                                 PreviewMouseLeftButtonUp="OnSuggestionClicked">
+                                            <ListBox.ItemContainerStyle>
+                                                <Style TargetType="ListBoxItem">
+                                                    <Setter Property="Focusable" Value="False" />
+                                                    <Setter Property="Padding" Value="10,6" />
+                                                    <Setter Property="AutomationProperties.Name" Value="{Binding Name}" />
+                                                </Style>
+                                            </ListBox.ItemContainerStyle>
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate DataType="{x:Type vm:ItemSuggestionView}">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                                        <TextBlock Text="{Binding Details}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </Border>
+                                </Popup>
                             </StackPanel>
                             <StackPanel Grid.Column="1" Margin="0,0,8,0">
                                 <TextBlock Style="{StaticResource FieldLabel}" Text="HSN" />
@@ -185,7 +215,8 @@
                             </StackPanel>
                             <StackPanel Grid.Column="2" Margin="0,0,8,0">
                                 <TextBlock Style="{StaticResource FieldLabel}" Text="Quantity" />
-                                <TextBox Text="{Binding EntryQuantity, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right" />
+                                <TextBox x:Name="QuantityBox" Text="{Binding EntryQuantity, UpdateSourceTrigger=PropertyChanged}" TextAlignment="Right"
+                                         AutomationProperties.Name="Quantity" />
                             </StackPanel>
                             <StackPanel Grid.Column="3" Margin="0,0,8,0">
                                 <TextBlock Style="{StaticResource FieldLabel}" Text="Unit" />
@@ -213,8 +244,10 @@
                         <TextBlock Text="{Binding EntryError}" Foreground="{StaticResource ErrorTextBrush}" TextWrapping="Wrap"
                                    Margin="0,6,0,0"
                                    Visibility="{Binding EntryError, Converter={StaticResource VisibleWhenNotEmpty}}" />
+                        <TextBlock Text="{Binding NewItemHint}" Foreground="{StaticResource ReceivableBrush}" FontWeight="SemiBold"
+                                   Margin="0,6,0,0" Visibility="{Binding NewItemHint, Converter={StaticResource VisibleWhenNotEmpty}}" />
                         <TextBlock Style="{StaticResource HintText}" Margin="0,6,0,0"
-                                   Text="Press Enter or click Add item. HSN, unit and GST % are kept for the next item." />
+                                   Text="Type 2 letters to see saved items (↓ ↑ to choose, Enter to pick). Press Enter or click Add item. HSN, unit and GST % are kept for the next item." />
 
                         <DataGrid ItemsSource="{Binding Lines}" Margin="0,12,0,0" MinHeight="120" MaxHeight="340"
                                   AutomationProperties.Name="Invoice items">

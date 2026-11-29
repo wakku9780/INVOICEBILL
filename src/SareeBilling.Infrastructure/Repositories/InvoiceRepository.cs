@@ -88,6 +88,9 @@ internal sealed class InvoiceRepository : IInvoiceRepository
         invoice.InvoiceNumber = InvoiceNumber.Format(number);
         db.Invoices.Add(invoice);
 
+        // Same transaction: new items join the Item Master only if the invoice is saved.
+        await ItemRepository.RecordUseAsync(db, invoice, cancellationToken);
+
         try
         {
             await db.SaveChangesAsync(cancellationToken);
