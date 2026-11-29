@@ -24,6 +24,7 @@ public static class DependencyInjection
         services.AddTransient<IInvoiceRepository, InvoiceRepository>();
         services.AddTransient<IReceivablesRepository, ReceivablesRepository>();
         services.AddTransient<ICreditNoteRepository, CreditNoteRepository>();
+        services.AddTransient<IItemRepository, ItemRepository>();
         services.AddSingleton<IInvoicePdfRenderer, Pdf.QuestPdfInvoiceRenderer>();
         services.AddSingleton<Application.Receivables.IAccountsPdfRenderer, Pdf.QuestPdfAccountsRenderer>();
         services.AddSingleton<Application.Backups.IBackupService, Backup.SqliteBackupService>();

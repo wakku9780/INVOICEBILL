@@ -14,5 +14,6 @@ public enum AppPage
     CustomerLedger,
     OutstandingReceivables,
     CreditNote,
-    CreditNotes
+    CreditNotes,
+    Items
 }

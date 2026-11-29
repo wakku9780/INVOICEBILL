@@ -25,6 +25,7 @@ public sealed class AppDbContext : DbContext
     public DbSet<VoucherCounter> VoucherCounters => Set<VoucherCounter>();
     public DbSet<CreditNote> CreditNotes => Set<CreditNote>();
     public DbSet<CreditNoteItem> CreditNoteItems => Set<CreditNoteItem>();
+    public DbSet<Item> Items => Set<Item>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

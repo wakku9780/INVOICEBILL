@@ -79,6 +79,7 @@ public sealed class NavigationService : INavigationService
         AppPage.OutstandingReceivables => _services.GetRequiredService<OutstandingReceivablesViewModel>(),
         AppPage.CreditNote => _services.GetRequiredService<CreditNoteViewModel>(),
         AppPage.CreditNotes => _services.GetRequiredService<CreditNotesViewModel>(),
+        AppPage.Items => _services.GetRequiredService<ItemsViewModel>(),
         _ => throw new ArgumentOutOfRangeException(nameof(page), page, null)
     };
 }
