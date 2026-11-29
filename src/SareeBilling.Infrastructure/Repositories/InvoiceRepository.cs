@@ -1,5 +1,8 @@
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using SareeBilling.Application.Abstractions;
+using SareeBilling.Application.Common;
 using SareeBilling.Application.CreditNotes;
 using SareeBilling.Application.Dashboard;
 using SareeBilling.Application.Invoices;
@@ -31,17 +34,79 @@ internal sealed class InvoiceRepository : IInvoiceRepository
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
         var next = await GetLastNumberAsync(db, cancellationToken) + 1;
-        await SetCounterAsync(db, next, cancellationToken);
 
-        invoice.SequenceNumber = next;
-        invoice.InvoiceNumber = InvoiceNumber.Format(next);
+        // A number typed by hand earlier can never be ahead of the counter, but stay safe:
+        // automatic numbering always skips a number that is already taken.
+        while (await ExistsAsync(db, InvoiceNumber.Format(next), cancellationToken))
+        {
+            next++;
+        }
+
+        await SetCounterAsync(db, next, cancellationToken);
+        return await SaveAsync(db, transaction, invoice, next, cancellationToken);
+    }
+
+    public async Task<Invoice> AddWithChosenNumberAsync(Invoice invoice, int number, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(invoice);
+        ArgumentOutOfRangeException.ThrowIfLessThan(number, 1);
+
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+
+        // BEGIN IMMEDIATE: no other save can take this number between the check and the commit.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var text = InvoiceNumber.Format(number);
+        if (await ExistsAsync(db, text, cancellationToken))
+        {
+            throw new DuplicateInvoiceNumberException(text);
+        }
+
+        // A higher number moves the counter on (175 → next is 176); a lower, unused one leaves it alone.
+        var last = await GetLastNumberAsync(db, cancellationToken);
+        if (number > last)
+        {
+            await SetCounterAsync(db, number, cancellationToken);
+        }
+
+        return await SaveAsync(db, transaction, invoice, number, cancellationToken);
+    }
+
+    public async Task<bool> InvoiceNumberExistsAsync(string invoiceNumber, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        return await ExistsAsync(db, invoiceNumber.Trim(), cancellationToken);
+    }
+
+    private static Task<bool> ExistsAsync(AppDbContext db, string invoiceNumber, CancellationToken cancellationToken) =>
+        db.Invoices.AnyAsync(i => i.InvoiceNumber == invoiceNumber, cancellationToken);
+
+    private static async Task<Invoice> SaveAsync(
+        AppDbContext db, IDbContextTransaction transaction, Invoice invoice, int number, CancellationToken cancellationToken)
+    {
+        invoice.SequenceNumber = number;
+        invoice.InvoiceNumber = InvoiceNumber.Format(number);
         db.Invoices.Add(invoice);
 
-        await db.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException ex) when (IsDuplicateInvoiceNumber(ex))
+        {
+            // Last line of defence: the database's unique index refused the number.
+            // The transaction is rolled back when it is disposed, so nothing is saved.
+            throw new DuplicateInvoiceNumberException(invoice.InvoiceNumber);
+        }
 
+        await transaction.CommitAsync(cancellationToken);
         return invoice;
     }
+
+    /// <summary>SQLite error 19 (constraint) on the unique index IX_Invoices_InvoiceNumber.</summary>
+    internal static bool IsDuplicateInvoiceNumber(DbUpdateException ex) =>
+        ex.InnerException is SqliteException { SqliteErrorCode: 19 } sqlite &&
+        sqlite.Message.Contains("Invoices.InvoiceNumber", StringComparison.Ordinal);
 
     public async Task<int> GetLastNumberAsync(CancellationToken cancellationToken = default)
     {

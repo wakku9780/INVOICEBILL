@@ -38,7 +38,11 @@ public sealed class CreateInvoiceViewModel : PageViewModel
     private bool _isCompanyMissing;
     private CustomerDto? _selectedCustomer;
     private DateTime? _invoiceDate;
-    private string _nextNumberText = string.Empty;
+    private string _invoiceNumberText = string.Empty;
+    private int _suggestedNumber;
+    private string? _numberError;
+    private string? _numberWarning;
+    private int _numberCheckVersion;
 
     private string _buyerOrderNumber = string.Empty;
     private DateTime? _buyerOrderDate;
@@ -89,7 +93,11 @@ public sealed class CreateInvoiceViewModel : PageViewModel
         PrintSavedInvoiceCommand = new AsyncRelayCommand(() => _actions.PrintAsync(SavedInvoice!.Id), () => IsSaved);
         SaveSavedInvoicePdfCommand = new AsyncRelayCommand(() => _actions.SavePdfAsync(SavedInvoice!.Id), () => IsSaved);
         OpenCompanySettingsCommand = new RelayCommand(() => navigation.NavigateTo(AppPage.CompanySettings));
+        UseSuggestedNumberCommand = new RelayCommand(
+            () => InvoiceNumberText = _suggestedNumber.ToString(CultureInfo.InvariantCulture), () => IsNumberEdited);
     }
+
+    public ICommand UseSuggestedNumberCommand { get; }
 
     /// <summary>Raised after an item is added so the view can put the cursor back in Description.</summary>
     public event EventHandler? LineAdded;
@@ -182,7 +190,37 @@ public sealed class CreateInvoiceViewModel : PageViewModel
 
     public DateTime? InvoiceDate { get => _invoiceDate; set => SetProperty(ref _invoiceDate, value); }
 
-    public string NextNumberText { get => _nextNumberText; private set => SetProperty(ref _nextNumberText, value); }
+    /// <summary>
+    /// The invoice number, pre-filled with the next automatic number and editable before saving
+    /// (e.g. to continue from Tally, or to skip numbers). Left unchanged, the next free number is used.
+    /// </summary>
+    public string InvoiceNumberText
+    {
+        get => _invoiceNumberText;
+        set
+        {
+            if (SetProperty(ref _invoiceNumberText, value))
+            {
+                CheckNumberInBackground();
+            }
+        }
+    }
+
+    /// <summary>True when the user typed a number different from the suggested one.</summary>
+    public bool IsNumberEdited => _suggestedNumber > 0 && InvoiceNumberText.Trim() != _suggestedNumber.ToString(CultureInfo.InvariantCulture);
+
+    /// <summary>Red: not a valid number, or already used.</summary>
+    public string? NumberError { get => _numberError; private set => SetProperty(ref _numberError, value); }
+
+    /// <summary>Amber: allowed, but lower than the last number used or skipping numbers.</summary>
+    public string? NumberWarning { get => _numberWarning; private set => SetProperty(ref _numberWarning, value); }
+
+    public string NumberHint => IsNumberEdited
+        ? $"Changed from {_suggestedNumber}."
+        : "Suggested next number. You can change it before saving.";
+
+    /// <summary>Raised when a save was refused for the number, so the view can put the cursor in the number box.</summary>
+    public event EventHandler? InvoiceNumberRejected;
 
     public string BuyerOrderNumber { get => _buyerOrderNumber; set => SetProperty(ref _buyerOrderNumber, value); }
     public DateTime? BuyerOrderDate { get => _buyerOrderDate; set => SetProperty(ref _buyerOrderDate, value); }
@@ -340,9 +378,71 @@ public sealed class CreateInvoiceViewModel : PageViewModel
         SelectedCustomer = selectId is null ? null : Customers.FirstOrDefault(c => c.Id == selectId);
     }
 
-    /// <summary>Numbers never restart, so the preview does not depend on the invoice date.</summary>
-    private async Task RefreshNextNumberAsync() =>
-        NextNumberText = await _invoices.PreviewNextNumberAsync() ?? string.Empty;
+    /// <summary>Numbers never restart, so the suggestion does not depend on the invoice date.</summary>
+    private async Task RefreshNextNumberAsync()
+    {
+        var next = await _invoices.PreviewNextNumberAsync();
+        _suggestedNumber = int.TryParse(next, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : 0;
+        InvoiceNumberText = next ?? string.Empty;
+        ShowNumberCheck(null);
+    }
+
+    /// <summary>Checks the typed number shortly after typing stops; only the newest check is shown.</summary>
+    private async void CheckNumberInBackground()
+    {
+        var version = ++_numberCheckVersion;
+        OnPropertyChanged(nameof(IsNumberEdited));
+        OnPropertyChanged(nameof(NumberHint));
+        CommandManager.InvalidateRequerySuggested();
+
+        if (!IsNumberEdited)
+        {
+            ShowNumberCheck(null);
+            return;
+        }
+
+        try
+        {
+            await Task.Delay(300);
+            if (version != _numberCheckVersion)
+            {
+                return;
+            }
+
+            var check = await _invoices.CheckNumberAsync(InvoiceNumberText);
+            if (version == _numberCheckVersion)
+            {
+                ShowNumberCheck(check);
+            }
+        }
+        catch (Exception)
+        {
+            // Only a hint while typing; the save checks the number again.
+        }
+    }
+
+    private void ShowNumberCheck(InvoiceNumberCheck? check)
+    {
+        NumberError = check is { IsValid: false } or { IsUsed: true } ? check.Problem : null;
+        NumberWarning = check switch
+        {
+            { IsBelowSuggested: true } =>
+                $"{check.Number} is lower than the last number used ({check.Suggested - 1}). " +
+                "GST invoices should normally be numbered in date order.",
+            { SkippedCount: > 0 } => SkippedText(check) + $" The next automatic number will be {check.Number + 1}.",
+            _ => null
+        };
+    }
+
+    private static string SkippedText(InvoiceNumberCheck check) => check.SkippedCount == 1
+        ? $"Number {check.Suggested} will be skipped."
+        : $"Numbers {check.Suggested}–{check.Number - 1} will be skipped.";
+
+    private void RejectNumber(string message)
+    {
+        _dialogs.ShowWarning(message, DuplicateInvoiceNumberException.Title);
+        InvoiceNumberRejected?.Invoke(this, EventArgs.Empty);
+    }
 
     private DateTime Today() => _timeProvider.GetLocalNow().Date;
 
@@ -557,10 +657,32 @@ public sealed class CreateInvoiceViewModel : PageViewModel
             return;
         }
 
+        // A typed number is checked now (the save checks it again inside its transaction).
+        var numberEdited = IsNumberEdited;
+        InvoiceNumberCheck? numberCheck = null;
+        if (numberEdited)
+        {
+            numberCheck = await _invoices.CheckNumberAsync(InvoiceNumberText);
+            ShowNumberCheck(numberCheck);
+            if (!numberCheck.IsValid)
+            {
+                ErrorMessage = numberCheck.Problem;
+                InvoiceNumberRejected?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
+            if (numberCheck.IsUsed)
+            {
+                RejectNumber(numberCheck.Problem!);
+                return;
+            }
+        }
+
         var request = new CreateInvoiceRequest
         {
             CustomerId = SelectedCustomer?.Id ?? 0,
             InvoiceDate = InvoiceDate is { } d ? DateOnly.FromDateTime(d) : default,
+            InvoiceNumber = numberEdited ? InvoiceNumberText : null,
             BuyerOrderNumber = BuyerOrderNumber,
             BuyerOrderDate = BuyerOrderDate is { } od ? DateOnly.FromDateTime(od) : null,
             PaymentTerms = PaymentTerms,
@@ -573,8 +695,14 @@ public sealed class CreateInvoiceViewModel : PageViewModel
 
         if (SelectedCustomer is not null && _lastResult is not null)
         {
+            var numberLine = numberCheck is null
+                ? $"Invoice number: {InvoiceNumberText.Trim()} (next free number when saved)\n"
+                : $"Invoice number: {numberCheck.Number}\n" +
+                  (numberCheck.SkippedCount > 0 ? SkippedText(numberCheck) + "\n" : string.Empty) +
+                  (numberCheck.IsBelowSuggested ? $"Note: this is lower than the last number used ({numberCheck.Suggested - 1}).\n" : string.Empty);
             var question =
                 $"Save this invoice for {SelectedCustomer.Name}?\n\n" +
+                numberLine +
                 $"Items: {Lines.Count}    Grand total: Rs. {IndianFormat.Amount(_lastResult.GrandTotal)}\n\n" +
                 "After saving, the invoice cannot be changed. If there is a mistake, " +
                 "you can cancel it and create a new one.";
@@ -588,6 +716,12 @@ public sealed class CreateInvoiceViewModel : PageViewModel
         try
         {
             SavedInvoice = await _invoices.CreateAsync(request);
+        }
+        catch (DuplicateInvoiceNumberException ex)
+        {
+            // Nothing was saved; the invoice stays on screen so another number can be entered.
+            ShowNumberCheck(await _invoices.CheckNumberAsync(InvoiceNumberText));
+            RejectNumber(ex.Message);
         }
         catch (ValidationException ex)
         {

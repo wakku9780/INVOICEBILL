@@ -88,9 +88,22 @@
                                 <TextBlock Style="{StaticResource FieldLabel}" Text="Invoice date *" />
                                 <DatePicker SelectedDate="{Binding InvoiceDate}" DisplayDateEnd="{Binding MaxInvoiceDate, Mode=OneWay}"
                                             SelectedDateFormat="Long" Padding="6" />
-                                <TextBlock Style="{StaticResource FieldLabel}" Text="Invoice number" Margin="0,14,0,4" />
-                                <TextBlock Text="{Binding NextNumberText}" FontFamily="Consolas" FontSize="16" FontWeight="Bold" />
-                                <TextBlock Style="{StaticResource HintText}" Text="The number is confirmed when you save." />
+                                <TextBlock Style="{StaticResource FieldLabel}" Text="Invoice number *" Margin="0,14,0,4" />
+                                <DockPanel>
+                                    <Button DockPanel.Dock="Right" Style="{StaticResource LinkButton}" Content="Use suggested"
+                                            Command="{Binding UseSuggestedNumberCommand}" VerticalAlignment="Center" Margin="10,0,0,0"
+                                            Visibility="{Binding IsNumberEdited, Converter={StaticResource BoolToVisibility}}" />
+                                    <TextBox x:Name="InvoiceNumberBox" Text="{Binding InvoiceNumberText, UpdateSourceTrigger=PropertyChanged}"
+                                             MaxLength="8" FontFamily="Consolas" FontSize="16" FontWeight="Bold"
+                                             AutomationProperties.Name="Invoice number" />
+                                </DockPanel>
+                                <TextBlock Style="{StaticResource HintText}" Text="{Binding NumberHint}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding NumberError}" Foreground="{StaticResource ErrorTextBrush}" FontWeight="SemiBold"
+                                           TextWrapping="Wrap" Margin="0,4,0,0"
+                                           Visibility="{Binding NumberError, Converter={StaticResource VisibleWhenNotEmpty}}" />
+                                <TextBlock Text="{Binding NumberWarning}" Foreground="{StaticResource ReceivableBrush}" FontWeight="SemiBold"
+                                           TextWrapping="Wrap" Margin="0,4,0,0"
+                                           Visibility="{Binding NumberWarning, Converter={StaticResource VisibleWhenNotEmpty}}" />
                             </StackPanel>
                         </Grid>
 

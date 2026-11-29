@@ -16,6 +16,12 @@ public sealed record CreateInvoiceRequest
     public int CustomerId { get; init; }
     public DateOnly InvoiceDate { get; init; }
 
+    /// <summary>
+    /// The invoice number the user typed, e.g. "175". Empty means automatic: the next free number
+    /// is given when the invoice is saved.
+    /// </summary>
+    public string? InvoiceNumber { get; init; }
+
     public string? BuyerOrderNumber { get; init; }
     public DateOnly? BuyerOrderDate { get; init; }
     public string? PaymentTerms { get; init; }

@@ -25,6 +25,24 @@ public interface IInvoiceService
 
     /// <summary>Invoice History search: newest first, at most <see cref="InvoiceService.MaxSearchResults"/> rows.</summary>
     Task<IReadOnlyList<InvoiceSummary>> SearchAsync(InvoiceSearchCriteria criteria, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Checks a number typed on the invoice screen against the saved invoices: is it valid, already
+    /// used, lower than the last number used, or does it skip numbers? Read only; the save checks again.
+    /// </summary>
+    Task<InvoiceNumberCheck> CheckNumberAsync(string? typedNumber, CancellationToken cancellationToken = default);
+}
+
+/// <summary>What the invoice screen shows about a typed invoice number.</summary>
+/// <param name="Number">The number as it will be saved (e.g. "0175" → 175); 0 when not valid.</param>
+/// <param name="Suggested">The next automatic number.</param>
+public sealed record InvoiceNumberCheck(bool IsValid, int Number, int Suggested, bool IsUsed, string? Problem)
+{
+    /// <summary>Lower than the next automatic number but not used (fills a gap): allowed with a warning.</summary>
+    public bool IsBelowSuggested => IsValid && !IsUsed && Number < Suggested;
+
+    /// <summary>How many numbers are skipped, e.g. 5 when 175 is typed and 170 suggested.</summary>
+    public int SkippedCount => IsValid && !IsUsed && Number > Suggested ? Number - Suggested : 0;
 }
 
 public sealed class InvoiceService : IInvoiceService
@@ -68,10 +86,31 @@ public sealed class InvoiceService : IInvoiceService
         }
 
         var invoice = BuildInvoice(request, company, customer!);
-        var saved = await _invoices.AddWithNextNumberAsync(invoice, cancellationToken);
+
+        // Typed number: saved exactly as chosen, or refused as a duplicate (inside the save transaction).
+        // No number: the next free number is given when saving.
+        var saved = InvoiceNumber.TryParse(request.InvoiceNumber, out var chosen)
+            ? await _invoices.AddWithChosenNumberAsync(invoice, chosen, cancellationToken)
+            : await _invoices.AddWithNextNumberAsync(invoice, cancellationToken);
 
         return new CreatedInvoice(saved.Id, saved.InvoiceNumber, saved.GrandTotal);
     }
+
+    public async Task<InvoiceNumberCheck> CheckNumberAsync(string? typedNumber, CancellationToken cancellationToken = default)
+    {
+        var suggested = await _invoices.GetLastNumberAsync(cancellationToken) + 1;
+        if (!InvoiceNumber.TryParse(typedNumber, out var number))
+        {
+            return new InvoiceNumberCheck(false, 0, suggested, false, InvalidNumberMessage);
+        }
+
+        var used = await _invoices.InvoiceNumberExistsAsync(InvoiceNumber.Format(number), cancellationToken);
+        return new InvoiceNumberCheck(true, number, suggested, used,
+            used ? new DuplicateInvoiceNumberException(InvoiceNumber.Format(number)).Message : null);
+    }
+
+    public const string InvalidNumberMessage =
+        "Invoice number must be a whole number from 1 to 99999999 (digits only, e.g. 175).";
 
     public async Task CancelAsync(int invoiceId, string reason, CancellationToken cancellationToken = default)
     {
@@ -122,6 +161,11 @@ public sealed class InvoiceService : IInvoiceService
         else if (!customer.IsActive)
         {
             errors.Add($"{customer.Name} is marked inactive. Make it active in Customers first.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.InvoiceNumber) && !InvoiceNumber.TryParse(request.InvoiceNumber, out _))
+        {
+            errors.Add(InvalidNumberMessage);
         }
 
         var today = DateOnly.FromDateTime(_timeProvider.GetLocalNow().DateTime);

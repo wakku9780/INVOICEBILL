@@ -16,6 +16,9 @@ public interface IDialogService
 
     void ShowError(string message);
 
+    /// <summary>A warning with its own title, e.g. "Duplicate Invoice Number".</summary>
+    void ShowWarning(string message, string title);
+
     /// <returns>True if the user clicked Yes.</returns>
     bool Confirm(string message, string title);
 
@@ -51,6 +54,9 @@ public sealed class DialogService : IDialogService
 
     public void ShowError(string message) =>
         Show(message, AppTitle, MessageBoxButton.OK, MessageBoxImage.Warning);
+
+    public void ShowWarning(string message, string title) =>
+        Show(message, title, MessageBoxButton.OK, MessageBoxImage.Warning);
 
     public bool Confirm(string message, string title) =>
         Show(message, title, MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
