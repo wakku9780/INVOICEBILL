@@ -11,6 +11,17 @@ public interface IInvoiceRepository
     /// </summary>
     Task<Invoice> AddWithNextNumberAsync(Invoice invoice, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// In one database transaction: saves the invoice with the number the user chose and moves the
+    /// running counter up to it if it is higher (so the next automatic number follows it).
+    /// Either everything is saved or nothing.
+    /// </summary>
+    /// <exception cref="Common.DuplicateInvoiceNumberException">The number is already used (cancelled invoices included).</exception>
+    Task<Invoice> AddWithChosenNumberAsync(Invoice invoice, int number, CancellationToken cancellationToken = default);
+
+    /// <summary>True when any invoice, cancelled or not, already has this printed number.</summary>
+    Task<bool> InvoiceNumberExistsAsync(string invoiceNumber, CancellationToken cancellationToken = default);
+
     /// <summary>The last number issued (or reserved by "next invoice number"); 0 if none.</summary>
     Task<int> GetLastNumberAsync(CancellationToken cancellationToken = default);
 

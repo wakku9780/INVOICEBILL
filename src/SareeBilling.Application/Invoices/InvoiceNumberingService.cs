@@ -18,7 +18,7 @@ public interface IInvoiceNumberingService
 
 public sealed class InvoiceNumberingService : IInvoiceNumberingService
 {
-    public const int MaxNumber = 99_999_999;
+    public const int MaxNumber = Domain.Common.InvoiceNumber.MaxNumber;
 
     private readonly IInvoiceRepository _invoices;
 
