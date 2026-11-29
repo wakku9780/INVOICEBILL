@@ -24,6 +24,7 @@ public static class DependencyInjection
         services.AddTransient<IOutstandingReportService, OutstandingReportService>();
         services.AddTransient<IAccountsPrintService, AccountsPrintService>();
         services.AddTransient<ICreditNoteService, CreditNoteService>();
+        services.AddTransient<IVoucherDetailsService, VoucherDetailsService>();
         return services;
     }
 }
