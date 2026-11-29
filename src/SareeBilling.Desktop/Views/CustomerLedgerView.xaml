@@ -90,14 +90,145 @@
         </StackPanel>
 
         <!-- ===== Entries ===== -->
-        <DataGrid x:Name="LedgerGrid" Grid.Row="3" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}"
-                  AutomationProperties.Name="Ledger entries"
-                  Visibility="{Binding HasLedger, Converter={StaticResource BoolToVisibility}}">
+        <Grid Grid.Row="3" Visibility="{Binding HasLedger, Converter={StaticResource BoolToVisibility}}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,6">
+                <TextBlock Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="0,0,12,0"
+                           Text="Click ▸ (or press Space) to see a voucher's items" />
+                <Button Style="{StaticResource LinkButton}" Content="Expand all" Command="{Binding ExpandAllCommand}" />
+                <Button Style="{StaticResource LinkButton}" Content="Collapse all" Command="{Binding CollapseAllCommand}" Margin="12,0,0,0" />
+            </StackPanel>
+
+        <DataGrid x:Name="LedgerGrid" Grid.Row="1" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}"
+                  AutomationProperties.Name="Ledger entries" RowDetailsVisibilityMode="Visible"
+                  VirtualizingPanel.ScrollUnit="Pixel">
             <DataGrid.InputBindings>
                 <MouseBinding Gesture="LeftDoubleClick" Command="{Binding OpenEntryCommand}" />
                 <KeyBinding Key="Return" Command="{Binding OpenEntryCommand}" />
+                <KeyBinding Key="Space" Command="{Binding ToggleSelectedCommand}" />
             </DataGrid.InputBindings>
+            <DataGrid.RowDetailsTemplate>
+                <DataTemplate DataType="{x:Type vm:LedgerRowView}">
+                    <!-- Item lines of the voucher, directly under its row: indented, shaded, with an accent bar.
+                         Each voucher opens and closes on its own (several can be open); a closed one takes no space. -->
+                    <Border Margin="34,0,8,8" Padding="12,8,12,8" Background="{StaticResource SubtleBackgroundBrush}"
+                            Visibility="{Binding IsExpanded, Converter={StaticResource BoolToVisibility}}"
+                            BorderBrush="{StaticResource AccentBrush}" BorderThickness="3,0,0,0"
+                            TextElement.FontSize="12.5">
+                        <Border.Resources>
+                            <Style x:Key="DetailHeader" TargetType="TextBlock">
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                                <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
+                                <Setter Property="Margin" Value="4,0" />
+                            </Style>
+                            <Style x:Key="DetailCell" TargetType="TextBlock">
+                                <Setter Property="Margin" Value="4,2" />
+                                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                            </Style>
+                            <Style x:Key="DetailAmount" TargetType="TextBlock" BasedOn="{StaticResource DetailCell}">
+                                <Setter Property="TextAlignment" Value="Right" />
+                            </Style>
+                            <Style x:Key="DetailAmountHeader" TargetType="TextBlock" BasedOn="{StaticResource DetailHeader}">
+                                <Setter Property="TextAlignment" Value="Right" />
+                            </Style>
+                        </Border.Resources>
+                        <StackPanel Grid.IsSharedSizeScope="True">
+                            <TextBlock Text="{Binding Heading}" Margin="4,0,4,6" TextWrapping="Wrap" FontStyle="Italic"
+                                       Visibility="{Binding HasHeading, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Text="Loading items…" Style="{StaticResource MutedText}" Margin="4,2"
+                                       Visibility="{Binding IsLoading, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBlock Text="{Binding DetailsError}" Foreground="{StaticResource ErrorTextBrush}" Margin="4,2" TextWrapping="Wrap"
+                                       Visibility="{Binding DetailsError, Converter={StaticResource VisibleWhenNotEmpty}}" />
+                            <TextBlock Text="No item lines saved for this voucher." Style="{StaticResource MutedText}" Margin="4,2"
+                                       Visibility="{Binding HasNoLines, Converter={StaticResource BoolToVisibility}}" />
+
+                            <StackPanel Visibility="{Binding HasLines, Converter={StaticResource BoolToVisibility}}">
+                                <Grid Margin="0,0,0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="28" />
+                                        <ColumnDefinition Width="*" MinWidth="160" />
+                                        <ColumnDefinition Width="64" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="90" />
+                                        <ColumnDefinition Width="105" />
+                                        <ColumnDefinition Width="52" />
+                                        <ColumnDefinition Width="85" />
+                                        <ColumnDefinition Width="85" />
+                                        <ColumnDefinition Width="110" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="#" Style="{StaticResource DetailHeader}" />
+                                    <TextBlock Grid.Column="1" Text="Item" Style="{StaticResource DetailHeader}" />
+                                    <TextBlock Grid.Column="2" Text="HSN" Style="{StaticResource DetailHeader}" />
+                                    <TextBlock Grid.Column="3" Text="Qty" Style="{StaticResource DetailAmountHeader}" />
+                                    <TextBlock Grid.Column="4" Text="Rate" Style="{StaticResource DetailAmountHeader}" />
+                                    <TextBlock Grid.Column="5" Text="Taxable" Style="{StaticResource DetailAmountHeader}" />
+                                    <TextBlock Grid.Column="6" Text="GST" Style="{StaticResource DetailAmountHeader}" />
+                                    <TextBlock Grid.Column="7" Text="{Binding Tax1Header}" Style="{StaticResource DetailAmountHeader}" />
+                                    <TextBlock Grid.Column="8" Text="{Binding Tax2Header}" Style="{StaticResource DetailAmountHeader}" />
+                                    <TextBlock Grid.Column="9" Text="Line total" Style="{StaticResource DetailAmountHeader}" />
+                                </Grid>
+                                <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,1">
+                                    <ItemsControl ItemsSource="{Binding Lines}" Focusable="False">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:VoucherLineView}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="28" />
+                                                        <ColumnDefinition Width="*" MinWidth="160" />
+                                                        <ColumnDefinition Width="64" />
+                                                        <ColumnDefinition Width="90" />
+                                                        <ColumnDefinition Width="90" />
+                                                        <ColumnDefinition Width="105" />
+                                                        <ColumnDefinition Width="52" />
+                                                        <ColumnDefinition Width="85" />
+                                                        <ColumnDefinition Width="85" />
+                                                        <ColumnDefinition Width="110" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding Number}" Style="{StaticResource DetailCell}" />
+                                                    <TextBlock Grid.Column="1" Text="{Binding Description}" Style="{StaticResource DetailCell}" />
+                                                    <TextBlock Grid.Column="2" Text="{Binding HsnCode}" Style="{StaticResource DetailCell}" />
+                                                    <TextBlock Grid.Column="3" Text="{Binding QuantityText}" Style="{StaticResource DetailAmount}" />
+                                                    <TextBlock Grid.Column="4" Text="{Binding RateText}" Style="{StaticResource DetailAmount}" />
+                                                    <TextBlock Grid.Column="5" Text="{Binding TaxableText}" Style="{StaticResource DetailAmount}" />
+                                                    <TextBlock Grid.Column="6" Text="{Binding GstRateText}" Style="{StaticResource DetailAmount}" />
+                                                    <TextBlock Grid.Column="7" Text="{Binding Tax1Text}" Style="{StaticResource DetailAmount}" />
+                                                    <TextBlock Grid.Column="8" Text="{Binding Tax2Text}" Style="{StaticResource DetailAmount}" />
+                                                    <TextBlock Grid.Column="9" Text="{Binding TotalText}" Style="{StaticResource DetailAmount}" FontWeight="SemiBold" />
+                                                </Grid>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </Border>
+                                <TextBlock Text="{Binding TotalsText}" HorizontalAlignment="Right" Margin="4,6,4,0" FontWeight="SemiBold" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                </DataTemplate>
+            </DataGrid.RowDetailsTemplate>
             <DataGrid.Columns>
+                <DataGridTemplateColumn Width="34" CanUserResize="False">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate DataType="{x:Type vm:LedgerRowView}">
+                            <Button Command="{Binding DataContext.ToggleCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                    CommandParameter="{Binding}" Cursor="Hand" Focusable="False"
+                                    AutomationProperties.Name="{Binding ToggleName}" ToolTip="Show / hide items (Space)"
+                                    Visibility="{Binding CanExpand, Converter={StaticResource BoolToVisibility}}">
+                                <Button.Template>
+                                    <ControlTemplate TargetType="Button">
+                                        <Border Background="Transparent" Padding="8,0">
+                                            <TextBlock Text="{Binding ToggleGlyph}" FontFamily="Segoe MDL2 Assets" FontSize="11"
+                                                       Foreground="{StaticResource AccentBrush}" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                                        </Border>
+                                    </ControlTemplate>
+                                </Button.Template>
+                            </Button>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
                 <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="105" ElementStyle="{StaticResource GridCellText}" />
                 <DataGridTextColumn Header="Type" Binding="{Binding TypeText}" Width="130" ElementStyle="{StaticResource GridCellText}" />
                 <DataGridTextColumn Header="Ref. no." Binding="{Binding Reference}" Width="120" ElementStyle="{StaticResource GridCellText}" />
@@ -107,6 +238,7 @@
                 <DataGridTextColumn Header="Balance (₹)" Binding="{Binding BalanceText}" Width="145" ElementStyle="{StaticResource AmountCellText}" />
             </DataGrid.Columns>
         </DataGrid>
+        </Grid>
 
         <TextBlock Grid.Row="4" Style="{StaticResource HintText}" Margin="0,8,0,0" TextWrapping="Wrap"
                    Visibility="{Binding HasLedger, Converter={StaticResource BoolToVisibility}}"

@@ -8,13 +8,48 @@ using SareeBilling.Desktop.Mvvm;
 using SareeBilling.Desktop.Navigation;
 using SareeBilling.Desktop.Services;
 using SareeBilling.Domain.Common;
+using SareeBilling.Domain.Enums;
 
 namespace SareeBilling.Desktop.ViewModels;
 
 public sealed record LedgerFilterOption(string Label, LedgerEntryType[]? Types);
 
-public sealed record LedgerRowView(LedgerEntry Entry)
+/// <summary>One saved item line shown under an expanded voucher, formatted for display.</summary>
+public sealed record VoucherLineView(VoucherLine Line, bool IsIntraState)
 {
+    public string Number => Line.LineNumber.ToString(CultureInfo.InvariantCulture);
+    public string Description => Line.Description;
+    public string HsnCode => Line.HsnCode;
+    public string QuantityText => Line.Quantity is { } q ? $"{IndianFormat.Quantity(q)} {Line.Unit}" : "-";
+    public string RateText => Line.Rate is { } r ? IndianFormat.Amount(r) : "-";
+    public string TaxableText => IndianFormat.Amount(Line.TaxableAmount);
+    public string GstRateText => IndianFormat.Percent(Line.GstRate) + "%";
+    public string Tax1Text => IndianFormat.Amount(IsIntraState ? Line.CgstAmount : Line.IgstAmount);
+    public string Tax2Text => IsIntraState ? IndianFormat.Amount(Line.SgstAmount) : string.Empty;
+    public string TotalText => IndianFormat.Amount(Line.LineTotal);
+}
+
+/// <summary>
+/// One ledger row. Sales invoices and credit notes can be expanded to show their saved item lines
+/// directly underneath; the lines are loaded the first time and then kept.
+/// </summary>
+public sealed class LedgerRowView : ObservableObject
+{
+    private bool _isExpanded;
+    private bool _isLoading;
+    private VoucherDetails? _details;
+    private string? _detailsError;
+
+    public LedgerRowView(LedgerEntry entry)
+    {
+        Entry = entry;
+    }
+
+    public LedgerEntry Entry { get; }
+
+    /// <summary>Identifies the voucher across filter changes.</summary>
+    public (LedgerEntryType Type, int Id) Key => (Entry.Type, Entry.SourceId);
+
     public string DateText => LedgerFormat.Date(Entry.Date);
     public string TypeText => LedgerFormat.TypeLabel(Entry.Type);
     public string Reference => Entry.Reference;
@@ -23,6 +58,76 @@ public sealed record LedgerRowView(LedgerEntry Entry)
     public string CreditText => Entry.Credit == 0 ? string.Empty : IndianFormat.Amount(Entry.Credit);
     public string BalanceText => LedgerFormat.Balance(Entry.Balance);
     public bool CanOpen => Entry.Type is LedgerEntryType.SalesInvoice or LedgerEntryType.Receipt or LedgerEntryType.CreditNote;
+    public bool CanExpand => VoucherDetailsService.CanExpand(Entry.Type);
+
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set
+        {
+            if (SetProperty(ref _isExpanded, value))
+            {
+                OnPropertyChanged(nameof(ToggleGlyph));
+                OnPropertyChanged(nameof(ToggleName));
+            }
+        }
+    }
+
+    /// <summary>Segoe MDL2 chevron: right when closed, down when open.</summary>
+    public string ToggleGlyph => IsExpanded ? "" : "";
+
+    public string ToggleName => $"{(IsExpanded ? "Hide" : "Show")} items of {TypeText} {Reference}";
+
+    public bool IsLoading { get => _isLoading; set => SetProperty(ref _isLoading, value); }
+
+    public VoucherDetails? Details
+    {
+        get => _details;
+        set
+        {
+            if (SetProperty(ref _details, value))
+            {
+                foreach (var name in new[]
+                         {
+                             nameof(Heading), nameof(HasHeading), nameof(Lines), nameof(HasLines), nameof(HasNoLines), nameof(Tax1Header),
+                             nameof(Tax2Header), nameof(TotalsText)
+                         })
+                {
+                    OnPropertyChanged(name);
+                }
+            }
+        }
+    }
+
+    public string? DetailsError { get => _detailsError; set => SetProperty(ref _detailsError, value); }
+
+    private bool IsIntraState => Details?.TaxType == TaxType.IntraState;
+
+    public string? Heading => Details?.Heading;
+    public bool HasHeading => !string.IsNullOrEmpty(Details?.Heading);
+    public IReadOnlyList<VoucherLineView> Lines => Details?.Lines.Select(l => new VoucherLineView(l, IsIntraState)).ToList() ?? [];
+    public bool HasLines => Details is { HasLines: true };
+    public bool HasNoLines => Details is { HasLines: false };
+    public string Tax1Header => IsIntraState ? "CGST" : "IGST";
+    public string Tax2Header => IsIntraState ? "SGST" : string.Empty;
+
+    /// <summary>"Taxable 17,000.00 · IGST 850.00 · Round off 0.00 · Total 17,850.00" — the total equals the Dr/Cr amount.</summary>
+    public string TotalsText
+    {
+        get
+        {
+            if (Details is not { } d)
+            {
+                return string.Empty;
+            }
+
+            var tax = IsIntraState
+                ? $"CGST {IndianFormat.Amount(d.CgstTotal)} · SGST {IndianFormat.Amount(d.SgstTotal)}"
+                : $"IGST {IndianFormat.Amount(d.IgstTotal)}";
+            var roundOff = d.RoundOff == 0 ? string.Empty : $" · Round off {IndianFormat.Amount(d.RoundOff)}";
+            return $"Taxable {IndianFormat.Amount(d.TaxableTotal)} · {tax}{roundOff} · Total {IndianFormat.Amount(d.GrandTotal)}";
+        }
+    }
 }
 
 public sealed class CustomerLedgerViewModel : PageViewModel
@@ -34,6 +139,11 @@ public sealed class CustomerLedgerViewModel : PageViewModel
     private readonly IInvoiceActions _invoiceActions;
     private readonly INavigationService _navigation;
     private readonly IDialogService _dialogs;
+    private readonly IVoucherDetailsService _voucherDetails;
+
+    // Kept across filter changes; cleared when the ledger is reloaded (customer or dates changed).
+    private readonly HashSet<(LedgerEntryType, int)> _expanded = [];
+    private readonly Dictionary<(LedgerEntryType, int), VoucherDetails?> _detailsCache = [];
 
     private CustomerDto? _selectedCustomer;
     private DateTime? _fromDate;
@@ -53,8 +163,10 @@ public sealed class CustomerLedgerViewModel : PageViewModel
         IInvoiceActions invoiceActions,
         INavigationService navigation,
         IDialogService dialogs,
+        IVoucherDetailsService voucherDetails,
         TimeProvider timeProvider)
     {
+        _voucherDetails = voucherDetails;
         _ledgers = ledgers;
         _customers = customers;
         _printing = printing;
@@ -84,6 +196,87 @@ public sealed class CustomerLedgerViewModel : PageViewModel
         ExportCommand = new RelayCommand(Export, () => _ledger is not null);
         ReceivePaymentCommand = new RelayCommand(
             () => _navigation.NavigateTo(AppPage.ReceivePayment, SelectedCustomer!.Id), () => SelectedCustomer is not null);
+        ToggleCommand = new RelayCommand<LedgerRowView>(Toggle);
+        ToggleSelectedCommand = new RelayCommand(() => Toggle(SelectedRow!), () => SelectedRow is { CanExpand: true });
+        ExpandAllCommand = new RelayCommand(() => SetAll(true), () => Rows.Any(r => r.CanExpand));
+        CollapseAllCommand = new RelayCommand(() => SetAll(false), () => Rows.Any(r => r.IsExpanded));
+    }
+
+    /// <summary>The ▸ / ▾ button on a row: shows or hides that voucher's item lines.</summary>
+    public ICommand ToggleCommand { get; }
+
+    /// <summary>Space on the selected row.</summary>
+    public ICommand ToggleSelectedCommand { get; }
+
+    public ICommand ExpandAllCommand { get; }
+    public ICommand CollapseAllCommand { get; }
+
+    private void Toggle(LedgerRowView row)
+    {
+        if (row is { CanExpand: true })
+        {
+            SetExpanded(row, !row.IsExpanded);
+        }
+    }
+
+    private void SetAll(bool expanded)
+    {
+        foreach (var row in Rows.Where(r => r.CanExpand))
+        {
+            SetExpanded(row, expanded);
+        }
+    }
+
+    private void SetExpanded(LedgerRowView row, bool expanded)
+    {
+        row.IsExpanded = expanded;
+        if (expanded)
+        {
+            _expanded.Add(row.Key);
+            LoadDetailsInBackground(row);
+        }
+        else
+        {
+            _expanded.Remove(row.Key);
+        }
+
+        CommandManager.InvalidateRequerySuggested();
+    }
+
+    /// <summary>Loads the voucher's saved lines the first time it is opened; later opens use the kept copy.</summary>
+    private async void LoadDetailsInBackground(LedgerRowView row)
+    {
+        if (row.Details is not null || row.IsLoading)
+        {
+            return;
+        }
+
+        if (_detailsCache.TryGetValue(row.Key, out var cached) && cached is not null)
+        {
+            row.Details = cached;
+            return;
+        }
+
+        row.IsLoading = true;
+        row.DetailsError = null;
+        try
+        {
+            var details = await _voucherDetails.GetAsync(row.Entry.Type, row.Entry.SourceId);
+            _detailsCache[row.Key] = details;
+            row.Details = details;
+            if (details is null)
+            {
+                row.DetailsError = "This voucher could not be found. Reload the ledger.";
+            }
+        }
+        catch (Exception ex)
+        {
+            row.DetailsError = "Could not load the items: " + ex.Message;
+        }
+        finally
+        {
+            row.IsLoading = false;
+        }
     }
 
     public override string Title => "Customer Ledger";
@@ -230,6 +423,8 @@ public sealed class CustomerLedgerViewModel : PageViewModel
         }
 
         _ledger = ledger;
+        _expanded.Clear();
+        _detailsCache.Clear();
         ShowRows();
         foreach (var name in new[]
                  {
@@ -251,11 +446,18 @@ public sealed class CustomerLedgerViewModel : PageViewModel
         {
             foreach (var entry in _ledger.Entries.Where(e => SelectedFilter.Types is null || SelectedFilter.Types.Contains(e.Type)))
             {
-                Rows.Add(new LedgerRowView(entry));
+                var row = new LedgerRowView(entry);
+                Rows.Add(row);
+                if (_expanded.Contains(row.Key))
+                {
+                    row.IsExpanded = true;
+                    LoadDetailsInBackground(row);
+                }
             }
         }
 
         OnPropertyChanged(nameof(IsFiltered));
+        CommandManager.InvalidateRequerySuggested();
     }
 
     private async Task OpenEntryAsync()
